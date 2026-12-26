@@ -11,11 +11,17 @@ const MAX_LAPS = 200;
 const MIN_CARS = 2;
 const MAX_CARS = 24;
 const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
-const CATEGORIES = ['gt', 'f1'];
+const CATEGORIES = ['gt', 'f1', 'kart'];
+// KART: pistas, limites e carro próprios. A CATEGORIA manda: na sala de kart só entram pista e carro de kart, e fora dela nenhum dos dois.
+const KART_TRACK_IDS = ['kartvale', 'kartserra'];
+const KART_MAX_CARS = 20;
+const KART_MAX_LAPS = 30;
+const KART_WEATHERS = ['', 'dry', 'cloudy'];
+const CAR_NUMBER_MAX = 99;
 // Clima (mesmos ids do WeatherSystem do cliente; '' = seco).
 const WEATHERS = ['', 'dry', 'cloudy', 'light', 'heavy', 'mixed'];
 // Mesmos nomes do enum CarModel do cliente (minúsculo).
-const CAR_MODELS = ['falcon', 'titan', 'storm', 'f1', 'ferrari', 'r8', 'mustang', 'revuelto', 'gtrnismo', 'mclarenp1', 'bugatti', 'f2008', 'f1studio', 'f1legacy', 'f1basic', 'f1concept26', 'f1custom22', 'mclarenf1', 'ferrarif60', 'f1sponsor', 'lotus77', 'fp04', 'f4british', 'mclarenmp45', 'f1photo22', 'f1carconcept', 'f1y2026', 'formulac1', 'formulac2'];
+const CAR_MODELS = ['falcon', 'titan', 'storm', 'f1', 'ferrari', 'r8', 'mustang', 'revuelto', 'gtrnismo', 'mclarenp1', 'bugatti', 'f2008', 'f1studio', 'f1legacy', 'f1basic', 'f1concept26', 'f1custom22', 'mclarenf1', 'ferrarif60', 'f1sponsor', 'lotus77', 'fp04', 'f4british', 'mclarenmp45', 'f1photo22', 'f1carconcept', 'f1y2026', 'formulac1', 'formulac2', 'kart'];
 const CAR_COLORS = 16;
 
 const MAX_HUMANS = 8;
@@ -70,7 +76,7 @@ function sanitizeSettingsDetailed(input, current = DEFAULT_SETTINGS) {
   const rejected = [];
   if (!input || typeof input !== 'object') return { settings: out, rejected };
   if (input.trackId !== undefined) {
-    if (TRACK_IDS.includes(input.trackId)) out.trackId = input.trackId;
+    if (TRACK_IDS.includes(input.trackId) || KART_TRACK_IDS.includes(input.trackId)) out.trackId = input.trackId;
     else rejected.push('pista');
   }
   if (input.laps !== undefined) {
@@ -107,7 +113,28 @@ function sanitizeSettingsDetailed(input, current = DEFAULT_SETTINGS) {
     if (typeof input.penalties === 'boolean') out.penalties = input.penalties;
     else rejected.push('penalidades');
   }
-  return { settings: out, rejected };
+  return { settings: matchCategory(out), rejected };
+}
+
+/** Deixa pista, voltas, carros, box e clima coerentes com a categoria (kart não tem box nem chuva). */
+function matchCategory(out) {
+  const kartTrack = KART_TRACK_IDS.includes(out.trackId);
+  if (out.category !== 'kart') {
+    if (kartTrack) out.trackId = DEFAULT_SETTINGS.trackId;
+    return out;
+  }
+  if (!kartTrack) out.trackId = KART_TRACK_IDS[0];
+  out.laps = Math.min(out.laps, KART_MAX_LAPS);
+  out.totalCars = Math.min(out.totalCars, KART_MAX_CARS);
+  out.pitStops = false;
+  if (!KART_WEATHERS.includes(out.weather)) out.weather = '';
+  return out;
+}
+
+/** Carro com que o jogador larga: na sala de kart todos de kart; fora dela, ninguém. */
+function carForCategory(carModel, category) {
+  if (category === 'kart') return 'kart';
+  return carModel === 'kart' ? 'titan' : carModel;
 }
 
 function sanitizeSettings(input, current = DEFAULT_SETTINGS) {
@@ -120,6 +147,9 @@ function sanitizeCar(input, current) {
   if (CAR_MODELS.includes(input.carModel)) out.carModel = input.carModel;
   const color = Number(input.carColor);
   if (Number.isInteger(color) && color >= 0 && color < CAR_COLORS) out.carColor = color;
+  // Número escolhido (0 = sem escolha): cada aparelho monta a mesma lista, sem repetir.
+  const number = Number(input.carNumber);
+  if (Number.isInteger(number) && number >= 0 && number <= CAR_NUMBER_MAX) out.carNumber = number;
   return out;
 }
 
@@ -172,6 +202,9 @@ module.exports = {
   MAX_CARS,
   DIFFICULTIES,
   CATEGORIES,
+  KART_TRACK_IDS,
+  KART_MAX_CARS,
+  KART_MAX_LAPS,
   CAR_MODELS,
   MAX_HUMANS,
   MAX_POSITION_JUMP,
@@ -183,6 +216,7 @@ module.exports = {
   sanitizeSettings,
   sanitizeSettingsDetailed,
   sanitizeCar,
+  carForCategory,
   isFiniteNumber,
   compactState,
   distance,

@@ -126,6 +126,69 @@ test('somente host altera configurações e valores são validados', async () =>
   host.close(); guest.close();
 });
 
+test('sala de KART: pista, limites e carro de kart; fora dela, nada de kart', async () => {
+  const { host, guest } = await createRoomWithTwo();
+  const set = async (data) => { const p = once(host, 'room:joined'); host.emit('room:settings', data); return (await p).settings; };
+
+  let s = await set({ category: 'kart', trackId: 'kartserra', laps: 50, totalCars: 24, pitStops: true, weather: 'heavy' });
+  assert.deepEqual([s.category, s.trackId, s.laps, s.totalCars, s.pitStops, s.weather], ['kart', 'kartserra', 30, 20, false, '']);
+  s = await set({ trackId: 'desert' });
+  assert.equal(s.trackId, 'kartvale');   // pista de carro não entra na sala de kart
+  s = await set({ trackId: 'kartvale', laps: 5, totalCars: 6 });
+  assert.deepEqual([s.trackId, s.laps, s.totalCars], ['kartvale', 5, 6]);
+
+  // o convidado mandou o kart, o anfitrião esqueceu (ficou com carro): os dois largam de kart, com a cor e o número de cada um
+  guest.emit('player:join', { carModel: 'kart', carColor: 7, carNumber: 27 });
+  host.emit('player:join', { carModel: 'falcon', carColor: 3, carNumber: 500 });
+  const [a, b] = await startRace(host, guest);
+  assert.equal(a.category, 'kart');
+  assert.equal(a.trackId, 'kartvale');
+  assert.equal(a.startPositions.length, 6);
+  const people = a.startPositions.filter((p) => !p.isAI).map((p) => [p.name, p.carModel, p.carColor, p.carNumber]).sort();
+  assert.deepEqual(people, [['Ana', 'kart', 3, 0], ['Bruno', 'kart', 7, 27]]);
+  assert.deepEqual(b.startPositions, a.startPositions);   // o mesmo grid nos dois aparelhos
+  host.close(); guest.close();
+  await new Promise((r) => setTimeout(r, 700));
+});
+
+test('sala de carro não aceita pista nem carro de kart', async () => {
+  const { host, guest } = await createRoomWithTwo();
+  const back = once(host, 'room:joined');
+  host.emit('room:settings', { trackId: 'kartvale', category: 'gt', totalCars: 24 });
+  const s = (await back).settings;
+  assert.deepEqual([s.trackId, s.category, s.totalCars], ['forest', 'gt', 24]);
+  guest.emit('player:join', { carModel: 'kart', carColor: 1 });
+  const [a] = await startRace(host, guest);
+  assert.ok(a.startPositions.every((p) => p.carModel !== 'kart'));
+  host.close(); guest.close();
+  await new Promise((r) => setTimeout(r, 700));
+});
+
+test('sala de CARRO: o número de cada jogador chega igual a todos, também no reinício', async () => {
+  const { host, guest } = await createRoomWithTwo();
+  const cat = once(host, 'room:joined');
+  host.emit('room:settings', { category: 'f1' });
+  await cat;
+  host.emit('player:join', { carModel: 'f1', carColor: 2, carNumber: 44 });
+  guest.emit('player:join', { carModel: 'formulac2', carColor: 5, carNumber: 7 });
+  const [a, b] = await startRace(host, guest);
+  const numbers = (s) => s.startPositions.filter((p) => !p.isAI).map((p) => [p.name, p.carNumber]).sort();
+  assert.deepEqual(numbers(a), [['Ana', 44], ['Bruno', 7]]);
+  assert.deepEqual(b.startPositions, a.startPositions);   // a mesma lista nos dois aparelhos
+
+  // trocar só a cor não apaga o número; o reinício por votação leva o mesmo
+  guest.emit('player:join', { carColor: 6 });
+  const again = [once(host, 'game:start'), once(guest, 'game:start')];
+  const asked = once(guest, 'vote:start');
+  host.emit('vote:request', { kind: 'restart' });
+  guest.emit('vote:answer', { voteId: (await asked).voteId, yes: true });
+  const [c, d] = await Promise.all(again);
+  assert.deepEqual(numbers(c), [['Ana', 44], ['Bruno', 7]]);
+  assert.deepEqual(d.startPositions, c.startPositions);
+  host.close(); guest.close();
+  await new Promise((r) => setTimeout(r, 700));
+});
+
 test('iniciar exige todos prontos; corrida completa com ranking', async () => {
   const { host, guest, hostInfo, guestInfo } = await createRoomWithTwo();
   const err = once(host, 'room:error');

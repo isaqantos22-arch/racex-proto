@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { isFiniteNumber, compactState, shuffle } = require('./utils');
+const { isFiniteNumber, compactState, shuffle, carForCategory } = require('./utils');
 
 const TICK_MS = 50;
 const START_DELAY_MS = 4000;
@@ -44,19 +44,20 @@ class GameSession {
     const humans = [...this.room.players.values()];
     const settings = this.room.settings;
     const totalCars = Math.max(settings.totalCars, humans.length);
+    const car = (p) => ({ carModel: carForCategory(p.carModel, settings.category), carColor: p.carColor, carNumber: p.carNumber || 0 });
     let startPositions = null;
     if (Array.isArray(prev) && prev.length === totalCars && humans.every((p) => prev.some((sp) => sp.id === p.id))) {
       startPositions = prev.map((sp) => {
         if (sp.isAI) return { ...sp };
         const p = this.room.players.get(sp.id);
         // Quem saiu da sala vira IA na mesma vaga (o grid continua completo).
-        return p ? { ...sp, name: p.name, carModel: p.carModel, carColor: p.carColor } : { id: `ai_r${sp.slot}`, slot: sp.slot, isAI: true };
+        return p ? { ...sp, name: p.name, ...car(p) } : { id: `ai_r${sp.slot}`, slot: sp.slot, isAI: true };
       });
     } else {
       const slots = shuffle([...Array(totalCars).keys()]);
       startPositions = [];
       humans.forEach((p, i) => {
-        startPositions.push({ id: p.id, slot: slots[i], isAI: false, name: p.name, carModel: p.carModel, carColor: p.carColor });
+        startPositions.push({ id: p.id, slot: slots[i], isAI: false, name: p.name, ...car(p) });
       });
       for (let i = humans.length; i < totalCars; i++) {
         startPositions.push({ id: `ai_${i - humans.length}`, slot: slots[i], isAI: true });

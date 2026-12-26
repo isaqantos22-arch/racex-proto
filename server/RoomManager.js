@@ -74,6 +74,7 @@ class RoomManager {
         name: p.name,
         carModel: p.carModel,
         carColor: p.carColor,
+        carNumber: p.carNumber,
         ready: p.ready,
         connected: p.connected,
         isHost: p.id === room.hostId,
@@ -99,6 +100,7 @@ class RoomManager {
       name: sanitizeName(name),
       carModel: 'titan',
       carColor: 0,
+      carNumber: 0,
       ready: false,
       connected: true,
       joinedAt: Date.now() + room.players.size / 1000,
@@ -175,7 +177,7 @@ class RoomManager {
     const { room, player } = ctx;
     if (room.phase !== 'lobby' && room.phase !== 'finished') return;
     if (data && data.playerName !== undefined) player.name = sanitizeName(data.playerName, player.name);
-    Object.assign(player, sanitizeCar(data, { carModel: player.carModel, carColor: player.carColor }));
+    Object.assign(player, sanitizeCar(data, { carModel: player.carModel, carColor: player.carColor, carNumber: player.carNumber }));
     this.broadcastRoom(room);
   }
 
