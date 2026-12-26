@@ -10,7 +10,7 @@ const MAX_LAPS = 200;
 // Carros no grid (humanos + IA): igual ao Single Player, até as 24 vagas do grid.
 const MIN_CARS = 2;
 const MAX_CARS = 24;
-const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
+const DIFFICULTIES = ['easy', 'medium', 'intermediate', 'hard', 'expert'];   // 26/12: cinco niveis (Core/Nivel403.cs no jogo)
 const CATEGORIES = ['gt', 'f1', 'kart'];
 // KART: pistas, limites e carro próprios. A CATEGORIA manda: na sala de kart só entram pista e carro de kart, e fora dela nenhum dos dois.
 const KART_TRACK_IDS = ['kartvale', 'kartserra'];
