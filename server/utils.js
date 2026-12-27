@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   // Regras da corrida escolhidas pelo anfitrião (iguais para todos): perda total e penalidades da direção de prova.
   totalLoss: true,
   penalties: true,
+  assists: true, // auxílios de pilotagem livres; false = sala SEM AUXÍLIOS (cada aparelho desliga os seus)
 });
 
 function generateRoomCode(exists = () => false) {
@@ -112,6 +113,10 @@ function sanitizeSettingsDetailed(input, current = DEFAULT_SETTINGS) {
   if (input.penalties !== undefined) {
     if (typeof input.penalties === 'boolean') out.penalties = input.penalties;
     else rejected.push('penalidades');
+  }
+  if (input.assists !== undefined) {
+    if (typeof input.assists === 'boolean') out.assists = input.assists;
+    else rejected.push('auxílios');
   }
   return { settings: matchCategory(out), rejected };
 }

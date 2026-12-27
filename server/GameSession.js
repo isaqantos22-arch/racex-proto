@@ -87,6 +87,7 @@ class GameSession {
       weather: settings.weather || '',
       totalLoss: settings.totalLoss !== false,
       penalties: settings.penalties !== false,
+      assists: settings.assists !== false,
       startPositions,
       startAt: this.startAt,
       sync: true,

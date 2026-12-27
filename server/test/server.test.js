@@ -346,6 +346,7 @@ test('largada sincronizada: espera todos carregarem e manda o MESMO "vai"', asyn
   assert.equal(start.sync, true);
   assert.equal(start.totalLoss, true);
   assert.equal(start.penalties, true);
+  assert.equal(start.assists, true);
   const waiting = once(guest, 'game:waiting', (d) => d.waiting.length === 1 && d.waiting[0] === 'Bruno');
   host.emit('player:loaded');
   await waiting;
