@@ -1,6 +1,7 @@
 const GameSession = require('./GameSession');
 const {
   maxHumans,
+  seatsOf,
   DEFAULT_SETTINGS,
   generateRoomCode,
   generateId,
@@ -80,6 +81,7 @@ class RoomManager {
         carModel: p.carModel,
         carColor: p.carColor,
         carNumber: p.carNumber,
+        seat: p.seat,
         ready: p.ready,
         connected: p.connected,
         isHost: p.id === room.hostId,
@@ -95,6 +97,22 @@ class RoomManager {
     } else {
       this.io.to(room.code).emit('room:joined', payload);
     }
+  }
+
+  /** Vaga livre: primeiro o 1º carro de uma equipe vazia; sem equipe vazia, a primeira vaga que sobrar. -1 = kart (sem equipes). */
+  freeSeat(room) {
+    const total = seatsOf(room.settings.category);
+    const taken = new Set([...room.players.values()].map((p) => p.seat));
+    for (let s = 0; s < total; s += 2) if (!taken.has(s) && !taken.has(s + 1)) return s;
+    for (let s = 0; s < total; s++) if (!taken.has(s)) return s;
+    return -1;
+  }
+
+  /** Categoria mudou: quem ficou sem vaga válida ganha outra, na ordem de chegada. */
+  fixSeats(room) {
+    const total = seatsOf(room.settings.category);
+    for (const p of room.players.values()) if (!(p.seat >= 0 && p.seat < total)) p.seat = -1;
+    for (const p of room.players.values()) if (p.seat < 0) p.seat = this.freeSeat(room);
   }
 
   addPlayer(socket, room, name, canReturn = false) {
@@ -113,6 +131,7 @@ class RoomManager {
       disconnectTimer: null,
       lastInput: null,
     };
+    player.seat = this.freeSeat(room);
     room.players.set(player.id, player);
     this.sockets.set(socket.id, { roomCode: room.code, playerId: player.id });
     socket.join(room.code);
@@ -186,6 +205,11 @@ class RoomManager {
     if (room.phase !== 'lobby' && room.phase !== 'finished') return;
     if (data && data.playerName !== undefined) player.name = sanitizeName(data.playerName, player.name);
     Object.assign(player, sanitizeCar(data, { carModel: player.carModel, carColor: player.carColor, carNumber: player.carNumber }));
+    if (data && Number.isInteger(data.seat) && data.seat !== player.seat && data.seat >= 0 && data.seat < seatsOf(room.settings.category)) {
+      const dono = [...room.players.values()].find((p) => p !== player && p.seat === data.seat);
+      if (dono) socket.emit('room:warning', { message: `Esse carro já é de ${dono.name}` });
+      else player.seat = data.seat;
+    }
     this.broadcastRoom(room);
   }
 
@@ -205,9 +229,10 @@ class RoomManager {
     const { settings, rejected } = sanitizeSettingsDetailed(data, room.settings);
     const vagas = maxHumans(settings.category);
     if (room.players.size > vagas) {
-      return socket.emit('room:warning', { message: `Servidor recusou: kart leva até ${vagas} pessoas` });
+      return socket.emit('room:warning', { message: `Esta categoria leva até ${vagas} pessoas` });
     }
     room.settings = settings;
+    this.fixSeats(room);
     if (rejected.length > 0) socket.emit('room:warning', { message: `Servidor recusou: ${rejected.join(', ')}` });
     this.broadcastRoom(room);
   }

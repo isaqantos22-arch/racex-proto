@@ -26,7 +26,10 @@ const CAR_COLORS = 16;
 
 // Pessoas na sala: o grid inteiro (24; no kart, 20).
 const MAX_HUMANS = MAX_CARS;
-const maxHumans = (category) => (category === 'kart' ? KART_MAX_CARS : MAX_HUMANS);
+const FORMULA_MAX_CARS = 22;   // F1 e F2: 11 equipes x 2
+const maxHumans = (category) => (category === 'kart' ? KART_MAX_CARS : category === 'f1' ? FORMULA_MAX_CARS : MAX_HUMANS);
+/** Prateleira de equipes: vaga = equipe * 2 + carro (0 ou 1). Kart não tem equipe (0 vagas). */
+const seatsOf = (category) => (category === 'kart' ? 0 : category === 'f1' ? FORMULA_MAX_CARS : MAX_CARS);
 const MAX_POSITION_JUMP = 30;
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -133,6 +136,7 @@ function matchCategory(out) {
   const kartTrack = KART_TRACK_IDS.includes(out.trackId);
   if (out.category !== 'kart') {
     if (kartTrack) out.trackId = DEFAULT_SETTINGS.trackId;
+    if (out.category === 'f1') out.totalCars = Math.min(out.totalCars, FORMULA_MAX_CARS);
     return out;
   }
   if (!kartTrack) out.trackId = KART_TRACK_IDS[0];
@@ -221,6 +225,7 @@ module.exports = {
   CAR_MODELS,
   MAX_HUMANS,
   maxHumans,
+  seatsOf,
   MAX_POSITION_JUMP,
   DEFAULT_SETTINGS,
   generateRoomCode,

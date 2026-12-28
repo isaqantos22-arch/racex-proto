@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { isFiniteNumber, compactState, shuffle, carForCategory } = require('./utils');
+const { isFiniteNumber, compactState, shuffle, carForCategory, seatsOf } = require('./utils');
 
 const TICK_MS = 50;
 const START_DELAY_MS = 4000;
@@ -50,14 +50,19 @@ class GameSession {
     const humans = [...this.room.players.values()];
     const settings = this.room.settings;
     const totalCars = Math.max(settings.totalCars, humans.length);
-    const car = (p) => ({ carModel: carForCategory(p.carModel, settings.category), carColor: p.carColor, carNumber: p.carNumber || 0 });
+    const car = (p) => ({ carModel: carForCategory(p.carModel, settings.category), carColor: p.carColor, carNumber: p.carNumber || 0, seat: Number.isInteger(p.seat) ? p.seat : -1 });
+    // Vagas de equipe que sobraram para a IA: primeiro as dos companheiros de quem está na sala, depois as outras equipes.
+    const taken = new Set(humans.map((p) => p.seat));
+    const all = [...Array(seatsOf(settings.category)).keys()];
+    const aiSeats = [...humans.map((p) => p.seat ^ 1).filter((s, i, a) => all.includes(s) && a.indexOf(s) === i), ...all]
+      .filter((s, i, a) => !taken.has(s) && a.indexOf(s) === i);
     let startPositions = null;
     if (Array.isArray(prev) && prev.length === totalCars && humans.every((p) => prev.some((sp) => sp.id === p.id))) {
       startPositions = prev.map((sp) => {
         if (sp.isAI) return { ...sp };
         const p = this.room.players.get(sp.id);
         // Quem saiu da sala vira IA na mesma vaga (o grid continua completo).
-        return p ? { ...sp, name: p.name, ...car(p) } : { id: `ai_r${sp.slot}`, slot: sp.slot, isAI: true };
+        return p ? { ...sp, name: p.name, ...car(p) } : { id: `ai_r${sp.slot}`, slot: sp.slot, isAI: true, seat: sp.seat };
       });
     } else {
       const slots = shuffle([...Array(totalCars).keys()]);
@@ -66,7 +71,7 @@ class GameSession {
         startPositions.push({ id: p.id, slot: slots[i], isAI: false, name: p.name, ...car(p) });
       });
       for (let i = humans.length; i < totalCars; i++) {
-        startPositions.push({ id: `ai_${i - humans.length}`, slot: slots[i], isAI: true });
+        startPositions.push({ id: `ai_${i - humans.length}`, slot: slots[i], isAI: true, seat: aiSeats[i - humans.length] ?? -1 });
       }
       startPositions.sort((a, b) => a.slot - b.slot);
     }

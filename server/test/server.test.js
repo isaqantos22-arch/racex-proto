@@ -189,6 +189,43 @@ test('sala de CARRO: o número de cada jogador chega igual a todos, também no r
   await new Promise((r) => setTimeout(r, 700));
 });
 
+test('PRATELEIRA de equipes: vaga ocupada é recusada, a do companheiro é aceita e a IA completa as equipes', async () => {
+  const { host, guest } = await createRoomWithTwo();
+  const next = (s) => once(s, 'room:joined');
+  let upd = next(host);
+  host.emit('room:settings', { category: 'f1' });
+  let info = await upd;
+  const seats = (r) => Object.fromEntries(r.players.map((p) => [p.name, p.seat]));
+  assert.deepEqual(seats(info), { Ana: 0, Bruno: 2 });   // cada um entra numa equipe vazia
+  const refused = once(guest, 'room:warning'); upd = next(host);
+  guest.emit('player:join', { seat: 0 });
+  assert.match((await refused).message, /já é de Ana/); await upd;
+  upd = next(host);
+  guest.emit('player:join', { seat: 99 });               // vaga que não existe: fica como estava
+  assert.deepEqual(seats(await upd), { Ana: 0, Bruno: 2 });
+  upd = next(host);
+  guest.emit('player:join', { seat: 1 });
+  assert.deepEqual(seats(await upd), { Ana: 0, Bruno: 1 });
+  const [a, b] = await startRace(host, guest);
+  assert.deepEqual(b.startPositions, a.startPositions);
+  const all = a.startPositions.map((p) => p.seat);
+  assert.equal(new Set(all).size, all.length);            // ninguém divide vaga
+  assert.deepEqual([...all].sort((x, y) => x - y), [...Array(all.length).keys()]);
+  host.close(); guest.close();
+  await new Promise((r) => setTimeout(r, 700));
+});
+
+test('PRATELEIRA: sala cheia não repete vaga, e quem fica sem vaga na troca de categoria ganha outra', () => {
+  const RoomManager = require('../RoomManager');
+  const m = Object.create(RoomManager.prototype);
+  const room = { settings: { category: 'gt' }, players: new Map() };
+  for (let i = 0; i < 22; i++) room.players.set(i, { seat: m.freeSeat(room) });
+  assert.deepEqual([...room.players.values()].slice(0, 12).map((p) => p.seat), [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
+  const ok = (total) => { const s = [...room.players.values()].map((p) => p.seat); assert.equal(new Set(s).size, 22); assert.ok(s.every((x) => x >= 0 && x < total)); };
+  ok(24);
+  room.settings.category = 'f1'; m.fixSeats(room); ok(22);
+});
+
 test('iniciar exige todos prontos; corrida completa com ranking', async () => {
   const { host, guest, hostInfo, guestInfo } = await createRoomWithTwo();
   const err = once(host, 'room:error');
