@@ -13,6 +13,8 @@ const {
 
 const IDLE_ROOM_MS = 30 * 60 * 1000;
 const RECONNECT_GRACE_MS = 15000;
+// Sala de espera: quem saiu do jogo um instante (foi mandar o código no WhatsApp) tem 10 min para voltar ao MESMO lugar.
+const LOBBY_GRACE_MS = 10 * 60 * 1000;
 // Votação (reiniciar a corrida / jogar novamente): 10 s; quem não responde RECUSA.
 const VOTE_MS = 10000;
 
@@ -23,6 +25,7 @@ class RoomManager {
     this.minPlayers = options.minPlayers ?? 2;
     this.idleRoomMs = options.idleRoomMs ?? IDLE_ROOM_MS;
     this.reconnectGraceMs = options.reconnectGraceMs ?? RECONNECT_GRACE_MS;
+    this.lobbyGraceMs = options.lobbyGraceMs ?? LOBBY_GRACE_MS;
     this.voteMs = options.voteMs ?? VOTE_MS;
     this.sessionOptions = options.sessionOptions ?? {};
     this.rooms = new Map();
@@ -39,6 +42,7 @@ class RoomManager {
         }
       });
       on('player:loaded', (d) => this.onLoaded(socket, d));
+      on('room:leave', () => this.leaveNow(socket));
       on('vote:request', (d) => this.voteRequest(socket, d));
       on('vote:answer', (d) => this.voteAnswer(socket, d));
     });
@@ -92,7 +96,7 @@ class RoomManager {
     }
   }
 
-  addPlayer(socket, room, name) {
+  addPlayer(socket, room, name, canReturn = false) {
     const player = {
       id: generateId('p'),
       token: generateId('t'),
@@ -103,6 +107,7 @@ class RoomManager {
       carNumber: 0,
       ready: false,
       connected: true,
+      canReturn,   // o jogo dele sabe voltar à sala de espera (versão antiga não manda = sai na hora, como antes)
       joinedAt: Date.now() + room.players.size / 1000,
       disconnectTimer: null,
       lastInput: null,
@@ -122,7 +127,9 @@ class RoomManager {
       code,
       hostId: null,
       phase: 'lobby',
-      settings: { ...DEFAULT_SETTINGS },
+      // Sala refeita (a anterior fechou): já nasce com as regras que o anfitrião tinha escolhido.
+      settings: data && data.settings && typeof data.settings === 'object'
+        ? sanitizeSettingsDetailed(data.settings, { ...DEFAULT_SETTINGS }).settings : { ...DEFAULT_SETTINGS },
       players: new Map(),
       session: null,
       vote: null,
@@ -130,7 +137,7 @@ class RoomManager {
       lastActivity: Date.now(),
     };
     this.rooms.set(code, room);
-    const player = this.addPlayer(socket, room, data && data.hostName);
+    const player = this.addPlayer(socket, room, data && data.hostName, !!(data && data.canReturn === true));
     room.hostId = player.id;
     socket.emit('room:created', { roomCode: code });
     this.broadcastRoom(room, { socket, player });
@@ -145,7 +152,7 @@ class RoomManager {
     if (room.players.size >= MAX_HUMANS) return socket.emit('room:full');
 
     room.lastActivity = Date.now();
-    const player = this.addPlayer(socket, room, data.playerName);
+    const player = this.addPlayer(socket, room, data.playerName, data.canReturn === true);
     this.broadcastRoom(room, { socket, player });
   }
 
@@ -206,7 +213,7 @@ class RoomManager {
     const { room, player } = ctx;
     if (player.id !== room.hostId) return this.error(socket, 'Somente o host inicia a corrida');
     if (room.phase !== 'lobby') return this.error(socket, 'Corrida em andamento');
-    const players = [...room.players.values()];
+    const players = [...room.players.values()].filter((p) => p.connected);   // quem está fora do jogo agora não conta nem segura a largada
     if (players.length < this.minPlayers) return this.error(socket, `São necessários pelo menos ${this.minPlayers} jogadores`);
     // O anfitrião inicia: começar já é o "pronto" dele — só os CONVIDADOS precisam marcar pronto.
     player.ready = true;
@@ -373,6 +380,19 @@ class RoomManager {
     this.removePlayer(room, player);
   }
 
+  /** Tocou em SAIR DA SALA: sai na hora, sem a espera de quem só caiu. (Na corrida vale a regra da queda.) */
+  leaveNow(socket) {
+    const ctx = this.context(socket);
+    if (!ctx || (ctx.room.phase !== 'lobby' && ctx.room.phase !== 'finished')) return;
+    socket.leave(ctx.room.code);
+    this.removePlayer(ctx.room, ctx.player);
+  }
+
+  /** Está na sala ou ainda pode voltar à sala de espera. */
+  present(p) {
+    return p.connected || (p.canReturn && p.disconnectTimer !== null);
+  }
+
   leave(socket) {
     const ref = this.sockets.get(socket.id);
     if (!ref) return;
@@ -382,7 +402,17 @@ class RoomManager {
     const player = room.players.get(ref.playerId);
     if (!player || player.socketId !== socket.id) return;
 
-    if (room.phase === 'lobby' || room.phase === 'finished') {
+    if (room.phase === 'lobby' && player.canReturn) {
+      // Saiu do jogo na SALA DE ESPERA: a sala, o código e as regras ficam; o anfitrião continua anfitrião.
+      player.connected = false;
+      if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+      player.disconnectTimer = setTimeout(() => {
+        player.disconnectTimer = null;
+        if (!player.connected && room.players.has(player.id)) this.removePlayer(room, player);
+      }, this.lobbyGraceMs);
+      player.disconnectTimer.unref?.();
+      this.broadcastRoom(room);
+    } else if (room.phase === 'lobby' || room.phase === 'finished') {
       this.removePlayer(room, player);
     } else {
       // Caiu NO MEIO DA CORRIDA: continua na corrida com o carro no automático (o anfitrião pilota, no ritmo dele) e pode
@@ -420,7 +450,8 @@ class RoomManager {
     this.sockets.delete(player.socketId);
     if (room.session) room.session.removePlayer(player.id);
 
-    if (room.players.size === 0 || ![...room.players.values()].some((p) => p.connected)) {
+    const stay = room.phase === 'lobby' ? (p) => this.present(p) : (p) => p.connected;
+    if (room.players.size === 0 || ![...room.players.values()].some(stay)) {
       this.deleteRoom(room);
       return;
     }

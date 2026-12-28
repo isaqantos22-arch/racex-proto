@@ -442,3 +442,50 @@ test('jogar novamente: quem aceita continua NA MESMA SALA; quem não responde sa
   host.close(); guest.close(); third.close();
   await new Promise((r) => setTimeout(r, 100));
 });
+
+test('sala de espera: quem sai do jogo e volta fica na mesma sala, com as mesmas regras', async () => {
+  const host = await connect();
+  const hj = once(host, 'room:joined', (d) => d.token);
+  host.emit('room:create', { hostName: 'Ana', canReturn: true });
+  const { roomCode, token, playerId } = await hj;
+  const set = once(host, 'room:joined', (d) => d.settings.laps === 7);
+  host.emit('room:settings', { laps: 7 });
+  await set;
+  host.close();                                  // foi mandar o código
+  await new Promise((r) => setTimeout(r, 500));  // mais que a espera da corrida (300 ms)
+
+  const guest = await connect();                 // o amigo entra com o código enquanto o anfitrião está fora
+  const gj = once(guest, 'room:joined', (d) => d.token);
+  guest.emit('room:join', { roomCode, playerName: 'Bia', canReturn: true });
+  const g = await gj;
+  assert.equal(g.hostId, playerId);
+  assert.equal(g.players.find((p) => p.id === playerId).connected, false);
+
+  const back = await connect();
+  const bj = once(back, 'room:joined', (d) => d.token);
+  back.emit('room:rejoin', { roomCode, token });
+  const b = await bj;
+  assert.equal(b.roomCode, roomCode);
+  assert.equal(b.hostId, playerId);
+  assert.equal(b.settings.laps, 7);
+  assert.equal(b.players.length, 2);
+
+  const alone = once(back, 'room:joined', (d) => d.players.length === 1);   // SAIR DA SALA sai na hora
+  guest.emit('room:leave', {});
+  await alone;
+  back.emit('room:leave', {});
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(srv.rooms.rooms.has(roomCode), false);
+});
+
+test('sala refeita já nasce com as regras anteriores; versão antiga sai na hora', async () => {
+  const host = await connect();
+  const hj = once(host, 'room:joined', (d) => d.token);
+  host.emit('room:create', { hostName: 'Ana', settings: { laps: 9, assists: false } });
+  const h = await hj;
+  assert.equal(h.settings.laps, 9);
+  assert.equal(h.settings.assists, false);
+  host.close();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(srv.rooms.rooms.has(h.roomCode), false);
+});
