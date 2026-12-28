@@ -24,7 +24,9 @@ const WEATHERS = ['', 'dry', 'cloudy', 'light', 'heavy', 'mixed'];
 const CAR_MODELS = ['falcon', 'titan', 'storm', 'f1', 'ferrari', 'r8', 'mustang', 'revuelto', 'gtrnismo', 'mclarenp1', 'bugatti', 'f2008', 'f1studio', 'f1legacy', 'f1basic', 'f1concept26', 'f1custom22', 'mclarenf1', 'ferrarif60', 'f1sponsor', 'lotus77', 'fp04', 'f4british', 'mclarenmp45', 'f1photo22', 'f1carconcept', 'f1y2026', 'formulac1', 'formulac2', 'kart'];
 const CAR_COLORS = 16;
 
-const MAX_HUMANS = 8;
+// Pessoas na sala: o grid inteiro (24; no kart, 20).
+const MAX_HUMANS = MAX_CARS;
+const maxHumans = (category) => (category === 'kart' ? KART_MAX_CARS : MAX_HUMANS);
 const MAX_POSITION_JUMP = 30;
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -38,6 +40,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   // Regras da corrida escolhidas pelo anfitrião (iguais para todos): perda total e penalidades da direção de prova.
   totalLoss: true,
   penalties: true,
+  collisions: true, // false = carros não se batem (escolha do anfitrião)
   assists: true, // auxílios de pilotagem livres; false = sala SEM AUXÍLIOS (cada aparelho desliga os seus)
 });
 
@@ -114,6 +117,10 @@ function sanitizeSettingsDetailed(input, current = DEFAULT_SETTINGS) {
     if (typeof input.penalties === 'boolean') out.penalties = input.penalties;
     else rejected.push('penalidades');
   }
+  if (input.collisions !== undefined) {
+    if (typeof input.collisions === 'boolean') out.collisions = input.collisions;
+    else rejected.push('colisão');
+  }
   if (input.assists !== undefined) {
     if (typeof input.assists === 'boolean') out.assists = input.assists;
     else rejected.push('auxílios');
@@ -178,6 +185,7 @@ function compactState(id, s) {
     speed: Math.round(s.speed * 10) / 10,
     lap: s.lap,
     st: s.finished ? 1 : s.retired ? 2 : 0,
+    dist: Math.round(s.dist || 0),
   };
 }
 
@@ -212,6 +220,7 @@ module.exports = {
   KART_MAX_LAPS,
   CAR_MODELS,
   MAX_HUMANS,
+  maxHumans,
   MAX_POSITION_JUMP,
   DEFAULT_SETTINGS,
   generateRoomCode,

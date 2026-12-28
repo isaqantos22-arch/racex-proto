@@ -1,6 +1,6 @@
 const GameSession = require('./GameSession');
 const {
-  MAX_HUMANS,
+  maxHumans,
   DEFAULT_SETTINGS,
   generateRoomCode,
   generateId,
@@ -73,6 +73,7 @@ class RoomManager {
       phase: room.phase,
       hostId: room.hostId,
       settings: room.settings,
+      maxHumans: maxHumans(room.settings.category),
       players: [...room.players.values()].map((p) => ({
         id: p.id,
         name: p.name,
@@ -149,7 +150,7 @@ class RoomManager {
     const room = code && this.rooms.get(code);
     if (!room) return this.error(socket, 'Código de sala inválido');
     if (room.phase !== 'lobby') return this.error(socket, 'Corrida em andamento');
-    if (room.players.size >= MAX_HUMANS) return socket.emit('room:full');
+    if (room.players.size >= maxHumans(room.settings.category)) return socket.emit('room:full');
 
     room.lastActivity = Date.now();
     const player = this.addPlayer(socket, room, data.playerName, data.canReturn === true);
@@ -202,6 +203,10 @@ class RoomManager {
     if (player.id !== room.hostId) return this.error(socket, 'Somente o host altera as configurações');
     if (room.phase !== 'lobby') return;
     const { settings, rejected } = sanitizeSettingsDetailed(data, room.settings);
+    const vagas = maxHumans(settings.category);
+    if (room.players.size > vagas) {
+      return socket.emit('room:warning', { message: `Servidor recusou: kart leva até ${vagas} pessoas` });
+    }
     room.settings = settings;
     if (rejected.length > 0) socket.emit('room:warning', { message: `Servidor recusou: ${rejected.join(', ')}` });
     this.broadcastRoom(room);
@@ -233,6 +238,7 @@ class RoomManager {
       ...this.sessionOptions,
       round: room.round,
       onEnd: () => this.cleanupDisconnected(room),
+      onSilent: (p) => this.reassignHostIfNeeded(room, p),
     });
     room.session.start(prev);
   }
@@ -277,6 +283,22 @@ class RoomManager {
     const ctx = this.context(socket);
     if (!ctx || !ctx.room.session || ctx.player.id !== ctx.room.hostId) return;
     ctx.room.session.onAiPositions(data);
+  }
+
+  /** Um carro pilotado neste aparelho saiu da corrida: o VSC vale igual para TODOS (cada um decidindo o seu, a corrida se separava). */
+  onVsc(socket, data) {
+    const ctx = this.context(socket);
+    if (!ctx || !ctx.room.session || ctx.room.session.ended || ctx.room.phase !== 'racing' || !data) return;
+    const secs = Number(data.secs);
+    const along = Number(data.along);
+    if (!Number.isFinite(secs) || !Number.isFinite(along)) return;
+    this.io.to(ctx.room.code).emit('race:vsc', { secs: Math.min(60, Math.max(5, secs)), along, who: String(data.who || '').slice(0, 80) });
+  }
+
+  onClosed(socket, data) {
+    const ctx = this.context(socket);
+    if (!ctx || !ctx.room.session || ctx.player.id !== ctx.room.hostId) return;
+    ctx.room.session.onClosed(data);
   }
 
   onFinished(socket, data) {
@@ -436,7 +458,7 @@ class RoomManager {
   reassignHostIfNeeded(room, leaving) {
     if (room.hostId !== leaving.id) return;
     const candidates = [...room.players.values()]
-      .filter((p) => p.id !== leaving.id && p.connected)
+      .filter((p) => p.id !== leaving.id && p.connected && !room.session?.states.get(p.id)?.silent)
       .sort((a, b) => a.joinedAt - b.joinedAt);
     if (candidates.length === 0) return;
     room.hostId = candidates[0].id;

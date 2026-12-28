@@ -3,7 +3,9 @@ const { isFiniteNumber, compactState, shuffle, carForCategory } = require('./uti
 
 const TICK_MS = 50;
 const START_DELAY_MS = 4000;
-const FINISH_GRACE_MS = 30000;
+// Depois do 1º jogador na linha: tempo para os outros completarem a volta em que estão (30 s cortava quem vinha uma volta atrás).
+const FINISH_GRACE_MS = 100000;
+const CLOSING_MS = 3000; // espera o anfitrião mandar a chegada de quem ainda corria
 // LARGADA SINCRONIZADA: o servidor espera TODOS terminarem de carregar a pista (player:loaded) e só então manda o
 // "vai" (game:go) com o MESMO tempo de luzes para todos. Antes cada aparelho largava quando acabava de carregar (quem
 // carregava antes largava antes; a IA, pilotada pelo anfitrião, só saía quando ele chegava) e o tempo aleatório com as
@@ -37,6 +39,10 @@ class GameSession {
     // dele NESSE ritmo (a IA não fica mais rápida do que ele).
     this.pace = new Map();
     this.onEnd = options.onEnd ?? null;
+    this.closingMs = options.closingMs ?? CLOSING_MS;
+    this.closing = false;
+    this.silentMs = options.silentMs ?? 4000;
+    this.onSilent = options.onSilent ?? null;
   }
 
   /** prev = grid da corrida anterior (reinício votado: as MESMAS vagas). Sem prev: grid sorteado. */
@@ -88,6 +94,7 @@ class GameSession {
       totalLoss: settings.totalLoss !== false,
       penalties: settings.penalties !== false,
       assists: settings.assists !== false,
+      collisions: settings.collisions !== false,
       startPositions,
       startAt: this.startAt,
       sync: true,
@@ -149,7 +156,22 @@ class GameSession {
     }, this.goLeadMs + LIGHTS_MS + this.holdMs));
   }
 
+  /** Aparelho que parou de mandar posição sem cair (jogo em segundo plano, janela congelada): o carro dele ficava PARADO na pista até o fim e
+   * todos batiam nele. Agora vale como queda: o anfitrião pilota; mandou posição de novo, o carro volta para ele. */
+  checkSilent() {
+    if (this.ended) return;
+    const now = Date.now();
+    for (const p of this.connectedPlayers()) {
+      const s = this.states.get(p.id);
+      if (!s || !s.hasPosition || s.silent || now - (s.ownAt || now) < this.silentMs) continue;
+      s.silent = true;
+      if (this.onSilent) this.onSilent(p);
+      this.onDropped(p.id);
+    }
+  }
+
   broadcast() {
+    this.checkSilent();
     const players = [];
     for (const [id, s] of this.states) {
       if (s.hasPosition) players.push(compactState(id, s));
@@ -173,6 +195,14 @@ class GameSession {
   }
 
   onPosition(playerId, data) {
+    const s = this.states.get(playerId);
+    if (s) {
+      s.ownAt = Date.now();
+      if (s.silent) {
+        s.silent = false;
+        this.onBack(playerId);
+      }
+    }
     const result = this.validateAndApply(playerId, data);
     if (!result.ok) return { rejected: true, reason: result.reason, correction: null };
     return { rejected: false };
@@ -205,7 +235,7 @@ class GameSession {
       if (!s.finished && isFiniteNumber(entry.finishedTime) && entry.finishedTime > 0) {
         this.registerFinish(entry.id, entry.finishedTime,
           isFiniteNumber(entry.bestLap) ? entry.bestLap : null,
-          isFiniteNumber(entry.penalty) ? entry.penalty : 0);
+          isFiniteNumber(entry.penalty) ? entry.penalty : 0, entry.laps);
       }
     }
   }
@@ -222,10 +252,10 @@ class GameSession {
     const totalTime = data && isFiniteNumber(data.totalTime) ? data.totalTime : null;
     const bestLap = data && isFiniteNumber(data.bestLap) ? data.bestLap : null;
     const penalty = data && isFiniteNumber(data.penalty) ? data.penalty : 0;
-    this.registerFinish(playerId, totalTime, bestLap, penalty);
+    this.registerFinish(playerId, totalTime, bestLap, penalty, data && data.laps);
   }
 
-  registerFinish(id, totalTime, bestLap, penalty = 0) {
+  registerFinish(id, totalTime, bestLap, penalty = 0, laps = null) {
     const s = this.states.get(id);
     if (!s || s.finished) return;
     s.finished = true;
@@ -234,6 +264,7 @@ class GameSession {
     s.bestLap = bestLap;
     s.penalty = penalty;
     s.finishSeq = ++this.finishSeq;
+    if (Number.isInteger(laps) && laps >= 0 && laps <= 1000) s.lapsDone = laps;
 
     if (!s.isAI && !this.firstHumanFinished) {
       this.firstHumanFinished = true;
@@ -247,7 +278,7 @@ class GameSession {
     const connectedHumans = this.connectedPlayers();
     if (connectedHumans.length > 0 && connectedHumans.every((p) => {
       const s = this.states.get(p.id);
-      return s && (s.finished || s.retired);
+      return s && (s.finished || s.retired || s.silent);
     })) {
       this.end();
     }
@@ -266,10 +297,15 @@ class GameSession {
    * montava o próprio placar e no convidado ele aparecia em 1º tendo chegado em 6º. */
   buildRankings() {
     const timeOf = (s) => (isFiniteNumber(s.totalTime) && s.totalTime > 0 ? s.totalTime : Number.POSITIVE_INFINITY);
+    const lapsOf = (s) => s.lapsDone ?? s.lap ?? 0;
     const list = [...this.states.entries()].map(([id, s]) => ({ id, s }));
     list.sort((a, b) => {
       if (a.s.finished !== b.s.finished) return a.s.finished ? -1 : 1;
       if (a.s.finished) {
+        // Como na F1: primeiro quem deu mais voltas; o tempo só desempata quem deu o mesmo número (27/12: retardatário ganhava posição).
+        const la = lapsOf(a.s);
+        const lb = lapsOf(b.s);
+        if (la !== lb) return lb - la;
         const ta = timeOf(a.s);
         const tb = timeOf(b.s);
         if (ta !== tb) return ta < tb ? -1 : 1;
@@ -289,11 +325,29 @@ class GameSession {
       totalTime: s.totalTime ?? null,
       bestLap: s.bestLap ?? null,
       penalty: s.penalty ?? 0,
-      lap: s.lap,
+      lap: lapsOf(s),
     }));
   }
 
+  /** Fecha a corrida: o anfitrião manda a chegada de quem ainda corria (a mesma conta do jogo normal) e só então sai o placar. */
   end() {
+    if (this.ended || this.closing) return;
+    this.closing = true;
+    this.emit('game:closing', { round: this.round });
+    this.timers.push(setTimeout(() => this.finalize(), this.closingMs));
+  }
+
+  onClosed(list) {
+    if (!this.closing || this.ended || !Array.isArray(list)) return;
+    for (const e of list.slice(0, 24)) {
+      const s = e && typeof e.id === 'string' ? this.states.get(e.id) : null;
+      if (!s || s.finished || s.retired || !isFiniteNumber(e.finishedTime) || e.finishedTime <= 0) continue;
+      this.registerFinish(e.id, e.finishedTime, isFiniteNumber(e.bestLap) ? e.bestLap : null, isFiniteNumber(e.penalty) ? e.penalty : 0, e.laps);
+    }
+    this.finalize();
+  }
+
+  finalize() {
     if (this.ended) return;
     this.ended = true;
     this.stopTimers();

@@ -35,6 +35,8 @@ function createServer(options = {}) {
     on('player:input', (d) => rooms.onInput(socket, d));
     on('player:position', (d) => rooms.onPosition(socket, d));
     on('ai:positions', (d) => rooms.onAiPositions(socket, d));
+    on('race:vsc', (d) => rooms.onVsc(socket, d));
+    on('race:closed', (d) => rooms.onClosed(socket, d));
     on('player:finished', (d) => rooms.onFinished(socket, d));
     on('time:sync', (t, ack) => {
       if (typeof ack === 'function') ack({ client: t, server: Date.now() });

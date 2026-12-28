@@ -14,7 +14,7 @@ before(async () => {
     minPlayers: 2,
     reconnectGraceMs: 300,
     voteMs: 400,
-    sessionOptions: { tickMs: 50, startDelayMs: 200, finishGraceMs: 500, loadTimeoutMs: 1500, goLeadMs: 50 },
+    sessionOptions: { tickMs: 50, startDelayMs: 200, finishGraceMs: 500, loadTimeoutMs: 1500, goLeadMs: 50, closingMs: 150 },
   });
   await new Promise((r) => srv.server.listen(0, r));
   url = `http://localhost:${srv.server.address().port}`;
@@ -232,7 +232,7 @@ test('iniciar exige todos prontos; corrida completa com ranking', async () => {
   host.close(); guest.close();
 });
 
-test('entrar durante corrida é bloqueado e sala cheia com 8', async () => {
+test('entrar durante corrida é bloqueado', async () => {
   const { host, guest, roomCode } = await createRoomWithTwo();
   await startRace(host, guest);
   const late = await connect();
@@ -240,24 +240,6 @@ test('entrar durante corrida é bloqueado e sala cheia com 8', async () => {
   late.emit('room:join', { roomCode, playerName: 'Tarde' });
   assert.equal((await err).message, 'Corrida em andamento');
   host.close(); guest.close(); late.close();
-
-  const h = await connect();
-  const created = once(h, 'room:created');
-  h.emit('room:create', { hostName: 'H' });
-  const { roomCode: code } = await created;
-  const joiners = [];
-  for (let i = 0; i < 7; i++) {
-    const c = await connect();
-    const j = once(c, 'room:joined', (d) => d.token);
-    c.emit('room:join', { roomCode: code, playerName: `P${i}` });
-    await j;
-    joiners.push(c);
-  }
-  const ninth = await connect();
-  const full = once(ninth, 'room:full');
-  ninth.emit('room:join', { roomCode: code, playerName: 'Nono' });
-  await full;
-  h.close(); ninth.close(); joiners.forEach((c) => c.close());
 });
 
 test('host saindo na corrida passa host ao mais antigo; reconexão por token', async () => {
@@ -488,4 +470,89 @@ test('sala refeita já nasce com as regras anteriores; versão antiga sai na hor
   host.close();
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(srv.rooms.rooms.has(h.roomCode), false);
+});
+
+test('24 pessoas na mesma sala: todas largam e recebem o grid; a 25ª encontra a sala cheia', async () => {
+  const host = await connect();
+  const hj = once(host, 'room:joined', (d) => d.token);
+  host.emit('room:create', { hostName: 'P0' });
+  const { roomCode } = await hj;
+  const all = [host];
+  for (let i = 1; i < 24; i++) {
+    const c = await connect();
+    const j = once(c, 'room:joined', (d) => d.token);
+    c.emit('room:join', { roomCode, playerName: `P${i}` });
+    assert.equal((await j).maxHumans, 24);
+    all.push(c);
+  }
+  const extra = await connect();
+  const full = once(extra, 'room:full');
+  extra.emit('room:join', { roomCode, playerName: 'Sobra' });
+  await full;
+  const kart = once(host, 'room:warning');       // 24 pessoas não cabem no kart (20)
+  host.emit('room:settings', { category: 'kart' });
+  await kart;
+  const ready = once(host, 'room:joined', (d) => d.players.every((p) => p.isHost || p.ready));
+  all.slice(1).forEach((c) => c.emit('player:ready', { ready: true }));
+  await ready;
+  const starts = all.map((c) => once(c, 'game:start'));
+  const gos = all.map((c) => once(c, 'game:go', () => true, 5000));
+  host.emit('room:start');
+  const s = await Promise.all(starts);
+  assert.equal(new Set(s[0].startPositions.filter((p) => !p.isAI).map((p) => p.slot)).size, 24);
+  all.forEach((c) => c.emit('player:loaded', { pace: '' }));
+  await Promise.all(gos);
+  const ups = all.map((c) => once(c, 'game:update', (d) => d.players.length === 24));
+  all.forEach((c, i) => c.emit('player:position', { x: 1234.56 + i, y: 1.23, z: -987.65, rotation: 123.4, speed: 234.5, lap: 1, checkpoint: 12, dist: 3456.7, st: 0 }));
+  const u = await Promise.all(ups);
+  console.log('PACOTE24 bytes', JSON.stringify(u[0]).length);
+  all.forEach((c) => c.close());
+});
+
+test('jogo em segundo plano na corrida (ligado, sem mandar posição): anfitrião muda, carro no automático, e volta ao mandar', async () => {
+  const { host, guest, guestInfo, hostInfo } = await createRoomWithTwo();
+  await startRace(host, guest);
+  const room = [...srv.rooms.rooms.values()].find((r) => r.players.has(hostInfo.playerId));
+  room.session.silentMs = 300;
+  const pos = { x: 1, y: 0, z: 1, rotation: 0, speed: 200, lap: 1 };
+  host.emit('player:position', pos);
+  const move = setInterval(() => guest.emit('player:position', pos), 100);
+  const novo = once(guest, 'room:host');
+  const caiu = once(guest, 'player:dropped', (d) => d.playerId === hostInfo.playerId);
+  assert.equal((await novo).hostId, guestInfo.playerId);
+  await caiu;
+  const voltou = once(guest, 'player:back', (d) => d.playerId === hostInfo.playerId);
+  host.emit('player:position', pos);
+  await voltou;
+  clearInterval(move);
+  host.close(); guest.close();
+});
+
+test('placar: quem deu menos voltas fica atrás; a chegada de quem corria vem do anfitrião; colisão da sala vai no game:start', async () => {
+  const { host, guest, guestInfo, hostInfo } = await createRoomWithTwo();
+  host.emit('room:settings', { collisions: false });
+  const start = once(guest, 'game:start');
+  await startRace(host, guest);
+  assert.equal((await start).collisions, false);
+  host.on('game:closing', () => host.emit('race:closed', [
+    { id: 'ai_0', finishedTime: 70, bestLap: 21, penalty: 0, laps: 3 },
+    { id: 'ai_1', finishedTime: 65, bestLap: 22, penalty: 0, laps: 2 },
+  ]));
+  const fim = once(guest, 'game:finished');
+  host.emit('player:finished', { totalTime: 58, bestLap: 27, laps: 2 });
+  guest.emit('player:finished', { totalTime: 63, bestLap: 20, laps: 3 });
+  const { rankings } = await fim;
+  assert.deepEqual(rankings.slice(0, 4).map((r) => r.id), [guestInfo.playerId, 'ai_0', hostInfo.playerId, 'ai_1']);
+  assert.equal(rankings[3].finished, true);
+  host.close(); guest.close();
+});
+
+test('VSC da sala chega a todos', async () => {
+  const { host, guest } = await createRoomWithTwo();
+  await startRace(host, guest);
+  [...srv.rooms.rooms.values()].forEach((r) => { if (r.session && !r.session.ended) r.phase = 'racing'; });
+  const a = once(host, 'race:vsc'); const b = once(guest, 'race:vsc');
+  guest.emit('race:vsc', { secs: 25, along: 300, who: 'Bruno' });
+  assert.equal((await a).who, 'Bruno'); assert.equal((await b).secs, 25);
+  host.close(); guest.close();
 });
